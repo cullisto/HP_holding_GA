@@ -1,4 +1,4 @@
-"""Run with python -m unittest -v test_hp_scoring."""
+"""Run with python -m unittest discover -s tests -v."""
 
 import unittest
 from collections import Counter
@@ -6,8 +6,13 @@ from unittest.mock import patch
 
 import numpy as np
 
-import GA_2d
-import GA_3d
+from src import GA_2d, GA_3d
+
+
+def straight_fold(model, hp):
+    points = np.zeros((len(hp), model.dimension), dtype=int)
+    points[:, 0] = np.arange(len(hp))
+    return model(points, None, hp)
 
 
 def neighbors(point):
@@ -50,7 +55,7 @@ class TestHPScoring(unittest.TestCase):
     def test_simple_structures(self):
         for dim, model in [(2, GA_2d.HP), (3, GA_3d.HP)]:
             with self.subTest(dimension=dim):
-                self.assertEqual(model.make_random_instance("HHHH").get_contacts(), 0)
+                self.assertEqual(straight_fold(model, "HHHH").get_contacts(), 0)
                 square = np.array([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)])[:, :dim]
                 for hp, expected in [("HPPH", 1), ("HHHH", 1), ("HPPP", 0),
                                      ("PPPH", 0), ("PPPP", 0)]:
@@ -60,7 +65,7 @@ class TestHPScoring(unittest.TestCase):
 
     def test_target_uses_contacts_without_roulette_offset(self):
         for module in (GA_2d, GA_3d):
-            straight = module.HP.make_random_instance("HPPH")
+            straight = straight_fold(module.HP, "HPPH")
             for target in (0, 1):
                 with self.subTest(module=module.__name__, target=target):
                     ga = module.GeneticAlgorithm(
