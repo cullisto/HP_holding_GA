@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 from itertools import combinations
+from math import isfinite
 from random import Random
 from time import perf_counter
 
@@ -142,7 +143,14 @@ class GeneticAlgorithm:
         max_generations: int = 200, mutation_probability: float = 0.2,
         crossover_probability: float = 0.8, selection_type: int = SELECTION_TYPE_TOURNAMENT,
         *, mode: Mode | str = Mode.DARWIN, seed: int = 0, local_steps: int = 10,
+        comparison_seconds: float | None = None,
     ):
+        if comparison_seconds is not None:
+            if not isfinite(comparison_seconds) or comparison_seconds <= 0:
+                raise ValueError("Comparison time must be finite and positive")
+            if threshold is not None:
+                raise ValueError("Early stopping cannot be used with timed comparisons")
+        self.comparison_seconds = comparison_seconds
         if not initial_population or max_generations < 0 or local_steps < 0:
             raise ValueError("Invalid population size, generation count or local search steps")
         if not 0 <= mutation_probability <= 1 or not 0 <= crossover_probability <= 1:
@@ -221,7 +229,8 @@ class GeneticAlgorithm:
         self.improvements = []
         self.history = []
         self.started = perf_counter()
-        for self.generation in range(self.max_generations + 1):
+        self.generation = 0
+        while True:
             if self.generation == 0:
                 self.population = [self._evaluate(fold) for fold in self.initial]
             else:
@@ -234,4 +243,22 @@ class GeneticAlgorithm:
             ))
             if self.threshold is not None and self.best_contacts >= self.threshold:
                 break
+            # 世代・時間の両方の比較点を通過するまで探索を続ける。
+            if self.generation >= self.max_generations and (
+                self.comparison_seconds is None
+                or self.history[-1]["seconds"] >= self.comparison_seconds
+            ):
+                break
+            self.generation += 1
         return self.best
+
+    def comparison(self) -> dict:
+        """各比較点までの最良解。時間境界をまたぐ世代では個々の更新時刻を使う。"""
+        if self.comparison_seconds is None:
+            raise ValueError("No comparison time configured")
+        return {
+            "by_time": next((u for u in reversed(self.improvements)
+                             if u["seconds"] <= self.comparison_seconds), None),
+            "by_generation": next(u for u in reversed(self.improvements)
+                                  if u["generation"] <= self.max_generations),
+        }

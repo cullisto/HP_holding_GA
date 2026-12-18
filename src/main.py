@@ -28,6 +28,7 @@ def main(dimension=None):
     sequence.add_argument("--sequence", type=str.upper, help="任意の HP 配列")
     parser.add_argument("--population", type=int, default=100)
     parser.add_argument("--generations", type=int, default=200)
+    parser.add_argument("--seconds", type=float, help="指定秒数と指定世代の両方に達するまで実行")
     parser.add_argument("--local-steps", type=int, default=10)
     parser.add_argument("--mutation", type=float, default=0.2)
     parser.add_argument("--crossover", type=float, default=0.8)
@@ -40,6 +41,7 @@ def main(dimension=None):
     modes = list(Mode) if args.mode == "all" else [Mode(args.mode)]
     settings = dict(
         seed=args.seed, max_generations=args.generations, local_steps=args.local_steps,
+        comparison_seconds=args.seconds,
         mutation_probability=args.mutation, crossover_probability=args.crossover,
     )
     try:
@@ -61,6 +63,12 @@ def main(dimension=None):
             best_contacts=ga.best_contacts, best_points=best.array.tolist(),
             improvements=ga.improvements, history=ga.history,
         )
+        if args.seconds is not None:
+            comparison = ga.comparison()
+            results[ga.mode.value]["comparison"] = comparison
+            timed = comparison["by_time"]
+            print(f"  contacts_at_{args.seconds}s={timed['contacts'] if timed else None}"
+                  f"  contacts_at_generation_{args.generations}={comparison['by_generation']['contacts']}")
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         report = dict(dimension=dimension, sequence=hp, population=args.population,
