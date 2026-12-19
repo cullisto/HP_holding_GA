@@ -2,6 +2,29 @@
 
 2次元正方格子と3次元単純立方格子で、3種類の遺伝的アルゴリズム（GA）を比較する。[実験計画](docs/experiment_plan.md) に配列、接触数の定義、目標値をまとめた。
 
+## 折り畳み構造をレポート用に描く
+
+[描画関数](src/fold_plot.py) は2次元・3次元の座標を受け取り、拡大しても鮮明なSVGを保存する。GAを実行した直後なら、`best = ga.run_algorithm()` の戻り値を使って `save_fold(best.hp, best.array, "output/folds/best.svg")` と書ける。
+
+```python
+from src.fold_plot import save_fold
+
+save_fold("HPPH", [(0, 0), (1, 0), (1, 1), (0, 1)], "output/folds/square.svg", target=1)
+```
+
+濃色の丸がH、白い丸がP、数字は1始まりの残基番号。実線は主鎖、橙の破線は鎖上で連続しないH同士の格子接触。Cは接触数、スラッシュの右側が目標接触数、Eは−C。3次元は正射影で描き、接触の判定には投影前の座標を使う。線が交差しても接触を意味しない。
+
+保存済みの試行から再描画するときは次のコマンドを使う。複数手法を含む `src.main` のJSONでは `--mode baldwin` などを指定する。
+
+```powershell
+uv run python -m src.fold_plot output/diversity/sq25E_102_lamarck_first-improvement.json -o output/folds/sq25E_trial.svg
+uv run python -m src.fold_plot output/numba/first-improvement/experiment/3d_48_112_lamarck.json.gz --by time -o output/folds/3d48.svg
+```
+
+- 既定は実行終了までの最良解。時間と世代の比較を保存した記録では `--by time` で制限時間まで、`--by generation` で指定世代までの最良解を選ぶ。図の Gen. はその構造を発見した世代。
+- `--no-numbers` で番号を省略できる。3次元では自動選択した視点を `--angle 35 25` のように方位角・仰角（度）で変更できる。Pythonでは `numbers=False`、`angle=(35, 25)` を指定する。
+- 25残基の900試行と厳密解を保存済みなら、`uv run python -m scripts.plot_folds` で6配列の一覧と未到達配列の比較図を作れる。`rsvg-convert` が使える環境では `--png` を付けると3倍の解像度のPNGも保存する。図は `output/folds/` に置き、Git管理から除外する。
+
 ## 接触数計算とNumbaによる高速化
 
 [高速化前後の検証結果](docs/acceleration_results.md) に新旧の局所探索の比較をまとめた。`src.main`、`src.benchmark`、`src.experiment`、`src.experiment_summary` は `--backend` で計算方法を選べる。
