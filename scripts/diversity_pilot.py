@@ -47,6 +47,7 @@ METHODS = [("darwin", "fixed"), ("baldwin", "fixed"), ("lamarck", "fixed"),
            ("baldwin", "first-improvement"), ("lamarck", "first-improvement")]
 ROOT = Path("output/diversity")
 SEEDS = (0, 1, 2)
+CASES_25 = [c for c in CASES + EXTRA_25 if c[1] == 2 and len(c[2]) == 25]
 MAIN_SEEDS = range(100, 130)
 
 
@@ -105,7 +106,7 @@ def run(job):
                 first_target=next((v["generation"] for v in events if v["contacts"]>=target), None))
 
 
-def main(workers, short=False, extra25=False):
+def main(workers, short=False, extra25=False, main25=False):
     validate_cases()
     ROOT.mkdir(parents=True, exist_ok=True)
     cases, filename = CASES, "runs.csv"
@@ -113,7 +114,9 @@ def main(workers, short=False, extra25=False):
         cases, filename = [c for c in CASES if len(c[2]) <= 20], "short.csv"
     elif extra25:
         cases, filename = EXTRA_25, "extra25.csv"
-    seeds = MAIN_SEEDS if short else SEEDS
+    elif main25:
+        cases, filename = CASES_25, "main25.csv"
+    seeds = MAIN_SEEDS if short or main25 else SEEDS
     jobs = [(case, seed, method) for case in cases for seed in seeds for method in METHODS]
     with ProcessPoolExecutor(max_workers=workers) as executor:
         rows = []
@@ -139,5 +142,6 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--short", action="store_true", help="全列挙可能な4配列をシード100〜129で比較")
     group.add_argument("--extra25", action="store_true", help="長さ25の追加5配列を比較")
+    group.add_argument("--main25", action="store_true", help="25残基6配列の本実験、シード100〜129")
     args = parser.parse_args()
-    main(args.workers, args.short, args.extra25)
+    main(args.workers, args.short, args.extra25, args.main25)
