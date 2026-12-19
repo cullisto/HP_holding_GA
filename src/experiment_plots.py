@@ -17,7 +17,7 @@ STYLES = {
 }
 
 
-def make_plot(curves, *, timed, percent=None):
+def make_plot(curves, *, timed, percent=None, budgets=BUDGETS):
     axis = "seconds" if timed else "generation"
     unit = "秒" if timed else "世代"
     metric = "最良接触数の中央値" if percent is None else f"文献値の{percent}%への累積到達率"
@@ -39,7 +39,7 @@ def make_plot(curves, *, timed, percent=None):
         line(f"{x},33 {x+36},33", color, dash)
         parts.append(f'<text x="{x+45}" y="39">{escape(name)}</text>')
 
-    for i, ((dim, length), seconds) in enumerate(BUDGETS.items()):
+    for i, ((dim, length), seconds) in enumerate(budgets.items()):
         x, y = 56 + (i % 3)*382, 315 + (i // 3)*324
         w, h = 306, 208
         target = TARGETS[dim, length]
@@ -86,15 +86,16 @@ def make_plot(curves, *, timed, percent=None):
     return "\n".join(parts)
 
 
-def write_plots(folder, curves):
+def write_plots(folder, curves, budgets=BUDGETS):
     for timed, axis in [(True, "time"), (False, "generation")]:
         for percent, metric in [(None, "contacts"), (80, "hits80"), (100, "hits100")]:
             path = folder / f"experiment_{metric}_{axis}.svg"
-            path.write_text(make_plot(curves, timed=timed, percent=percent), encoding="utf-8")
-    (folder / "experiment_folds.svg").write_text(fold_examples(curves), encoding="utf-8")
+            path.write_text(make_plot(curves, timed=timed, percent=percent, budgets=budgets),
+                            encoding="utf-8")
+    (folder / "experiment_folds.svg").write_text(fold_examples(curves, budgets), encoding="utf-8")
 
 
-def fold_examples(curves):
+def fold_examples(curves, budgets=BUDGETS):
     """各格子の48残基で制限時間内に最高値を得た例を描く。"""
     hp = SEQUENCES[48]
     parts = [
@@ -105,7 +106,7 @@ def fold_examples(curves):
     for dim, cx in [(2, 290), (3, 870)]:
         seed, mode, u = max(((s, m, update) for s in SEEDS for m in Mode
                              for update in curves[dim, 48, s, m]
-                             if update["seconds"] <= BUDGETS[dim, 48]),
+                             if update["seconds"] <= budgets[dim, 48]),
                             key=lambda item: item[2]["contacts"])
         points = u["points"]
         xy = points if dim == 2 else [(x+0.31*y, z+0.24*y) for x, y, z in points]

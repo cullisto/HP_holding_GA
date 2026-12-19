@@ -10,6 +10,53 @@ from src.main import SEQUENCES
 
 
 class TestEvolution(unittest.TestCase):
+    def test_first_improvement_restarts_and_preserves_inheritance(self):
+        # どちらも2回目の改善は1回目より前の支点を調べ直したときに起きる。
+        examples = [
+            (HP2D, [[0, 0], [0, -1], [0, -2], [-1, -2], [-1, -1], [-1, 0],
+                    [-2, 0], [-3, 0]], [1, 17, 25], 18),
+            (HP3D, [[0, 0, 0], [0, 1, 0], [0, 2, 0], [-1, 2, 0], [-1, 1, 0],
+                    [-1, 1, -1], [-1, 2, -1], [-1, 3, -1]], [1, 22, 31], 54),
+        ]
+        for model, points, evaluations, sweep in examples:
+            original = model(points, None, SEQUENCES[8])
+            for mode in Mode:
+                with self.subTest(dimension=model.dimension, mode=mode):
+                    ga = GeneticAlgorithm([original], mode=mode, max_generations=0,
+                                          local_search="first-improvement")
+                    best = ga.run_algorithm()
+                    individual = ga.population[0]
+                    if mode == Mode.DARWIN:
+                        self.assertEqual(ga.evaluations, 1)
+                        self.assertEqual(individual.after, 0)
+                        continue
+                    self.assertEqual([u["contacts"] for u in ga.improvements], [0, 1, 2])
+                    self.assertEqual([u["evaluations"] for u in ga.improvements], evaluations)
+                    self.assertEqual(ga.evaluations, evaluations[-1] + sweep)
+                    self.assertEqual((individual.before, individual.after), (0, 2))
+                    expected = best.array if mode == Mode.LAMARCK else points
+                    np.testing.assert_array_equal(individual.inherited.array, expected)
+                    np.testing.assert_array_equal(original.array, points)
+                    for neighbor in hp_ga.pivot_neighbors(best):
+                        score = neighbor.get_contacts()
+                        self.assertTrue(score is None or score <= 2)
+
+    def test_first_improvement_rejects_ties(self):
+        for model in (HP2D, HP3D):
+            points = np.zeros((4, model.dimension), dtype=int)
+            points[:, 0] = np.arange(4)
+            fold = model(points, None, "HPPH")
+            ga = GeneticAlgorithm([fold], mode="lamarck", max_generations=0,
+                                  local_search="first-improvement")
+            ga.run_algorithm()
+            np.testing.assert_array_equal(ga.population[0].inherited.array, points)
+            self.assertEqual(ga.evaluations, 7 if model == HP2D else 19)
+
+    def test_unbounded_search_cannot_take_a_step_limit(self):
+        with self.assertRaises(ValueError):
+            GeneticAlgorithm(initial_population("HPPH", 2, 1, 0),
+                             local_search="first-improvement", local_steps=10)
+
     def test_learning_selection_inheritance_and_archive(self):
         # 末端だけを曲げて、5番目と8番目の H を接触させる。
         for model in (HP2D, HP3D):

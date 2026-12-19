@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from enum import StrEnum
-from itertools import combinations
+from itertools import combinations, product
 from math import isfinite
 from random import Random
 from time import perf_counter
@@ -10,15 +10,26 @@ from time import perf_counter
 import numpy as np
 
 if __package__:
-    from .hp_scoring import count_contacts
+    from .hp_scoring import count_contacts, reference_contacts
 else:
-    from hp_scoring import count_contacts
+    from hp_scoring import count_contacts, reference_contacts
+
+
+class Backend(StrEnum):
+    REFERENCE = "reference"
+    PYTHON = "python"
+    NUMBA = "numba"
 
 
 class Mode(StrEnum):
     DARWIN = "darwin"
     BALDWIN = "baldwin"
     LAMARCK = "lamarck"
+
+
+class LocalSearch(StrEnum):
+    FIXED = "fixed"
+    FIRST_IMPROVEMENT = "first-improvement"
 
 
 class HP:
@@ -91,8 +102,14 @@ def rotate_tail(fold: HP, rng: Random) -> HP:
     if len(fold.hp) < 3:
         return fold.copy()
     pivot = rng.randrange(1, len(fold.hp) - 1)
-    i, j = rng.choice(list(combinations(range(fold.dimension), 2)))
+    plane = rng.choice(list(combinations(range(fold.dimension), 2)))
     turns = rng.randrange(1, 4)
+    return rotate_at(fold, pivot, plane, turns)
+
+
+def rotate_at(fold: HP, pivot: int, plane: tuple[int, int], turns: int) -> HP:
+    """乱択と全列挙で共通の末尾回転。元の座標は変更しない。"""
+    i, j = plane
     points = fold.array.copy()
     tail = points[pivot + 1:]
     x = tail[:, i] - points[pivot, i]
@@ -102,6 +119,14 @@ def rotate_tail(fold: HP, rng: Random) -> HP:
     tail[:, i] = points[pivot, i] + x
     tail[:, j] = points[pivot, j] + y
     return fold.with_points(points)
+
+
+def pivot_neighbors(fold: HP):
+    """支点、座標平面、90度単位の回転数の順で全指定を1回ずつ試す。"""
+    for pivot, plane, turns in product(
+        range(1, len(fold.hp) - 1), combinations(range(fold.dimension), 2), range(1, 4)
+    ):
+        yield rotate_at(fold, pivot, plane, turns)
 
 
 def feasible_or_copy(candidate: HP, parent: HP) -> HP:
@@ -142,7 +167,9 @@ class GeneticAlgorithm:
         self, initial_population: list[HP], threshold: int | None = None,
         max_generations: int = 200, mutation_probability: float = 0.2,
         crossover_probability: float = 0.8, selection_type: int = SELECTION_TYPE_TOURNAMENT,
-        *, mode: Mode | str = Mode.DARWIN, seed: int = 0, local_steps: int = 10,
+        *, mode: Mode | str = Mode.DARWIN, seed: int = 0, local_steps: int | None = None,
+        local_search: LocalSearch | str = LocalSearch.FIXED,
+        backend: Backend | str = Backend.NUMBA,
         comparison_seconds: float | None = None,
     ):
         if comparison_seconds is not None:
@@ -151,7 +178,12 @@ class GeneticAlgorithm:
             if threshold is not None:
                 raise ValueError("Early stopping cannot be used with timed comparisons")
         self.comparison_seconds = comparison_seconds
-        if not initial_population or max_generations < 0 or local_steps < 0:
+        self.local_search = LocalSearch(local_search)
+        if self.local_search == LocalSearch.FIXED and local_steps is None:
+            local_steps = 10
+        if self.local_search == LocalSearch.FIRST_IMPROVEMENT and local_steps is not None:
+            raise ValueError("Use --local-steps only with --local-search fixed")
+        if not initial_population or max_generations < 0 or (local_steps is not None and local_steps < 0):
             raise ValueError("Invalid population size, generation count or local search steps")
         if not 0 <= mutation_probability <= 1 or not 0 <= crossover_probability <= 1:
             raise ValueError("Probabilities must be between 0 and 1")
@@ -169,10 +201,34 @@ class GeneticAlgorithm:
         self.mutation_probability = mutation_probability
         self.crossover_probability = crossover_probability
         self.selection_type = selection_type
+        self.backend = Backend(backend)
+        self.workspace = None
+        # 実験配列には密な格子を使う。長鎖・特殊な整数型などは疎な格子で扱う。
+        if (self.backend == Backend.NUMBA and 0 < len(first.hp) <= 64
+                and all(p.array.shape == (len(first.hp), first.dimension)
+                        and p.array.dtype == np.int64 and p.array.flags.c_contiguous
+                        and p.array.min() >= -(1 << 60) and p.array.max() <= 1 << 60
+                        for p in self.initial)):
+            if __package__:
+                from .hp_numba import Workspace
+            else:
+                from hp_numba import Workspace
+            self.workspace = Workspace(first.hp, first.dimension,
+                                       self.local_search == LocalSearch.FIRST_IMPROVEMENT
+                                       and self.mode != Mode.DARWIN)
 
     def _score(self, fold: HP) -> int | None:
-        contacts = fold.get_contacts()
+        if self.workspace is not None:
+            contacts = self.workspace.contacts(fold.array)
+        elif self.backend == Backend.REFERENCE:
+            contacts = reference_contacts(fold.array, fold.hp, fold.dimension)
+        else:
+            contacts = fold.get_contacts()
         self.evaluations += 1
+        self._record(fold, contacts)
+        return contacts
+
+    def _record(self, fold, contacts):
         if contacts is not None and contacts > self.best_contacts:
             # 発見解は遺伝用の構造から分離し、局所探索の途中の改善も記録する。
             self.best_contacts = contacts
@@ -181,14 +237,17 @@ class GeneticAlgorithm:
                 generation=self.generation, seconds=perf_counter() - self.started,
                 evaluations=self.evaluations, contacts=contacts, points=fold.array.tolist(),
             ))
-        return contacts
 
     def _evaluate(self, fold: HP) -> Individual:
         before = self._score(fold)
         if before is None:
             raise ValueError("Invalid fold in population")
         improved, after = fold, before
-        if self.mode != Mode.DARWIN:
+        if self.mode == Mode.DARWIN:
+            return Individual(fold, before, before)
+        if self.local_search == LocalSearch.FIRST_IMPROVEMENT:
+            improved, after = self._first_improvement(fold, before)
+        else:
             for _ in range(self.local_steps):
                 candidate = rotate_tail(improved, self.learning_rng)
                 score = self._score(candidate)
@@ -196,6 +255,25 @@ class GeneticAlgorithm:
                     improved, after = candidate, score
         inherited = improved if self.mode == Mode.LAMARCK else fold
         return Individual(inherited, before, after)
+
+    def _first_improvement(self, fold: HP, contacts: int) -> tuple[HP, int]:
+        """厳密に改善するたびに、新しい構造の回転を先頭から調べ直す。"""
+        if self.workspace is not None:
+            while True:
+                points, score, attempts = self.workspace.improve(fold.array, contacts)
+                self.evaluations += attempts
+                if score == contacts:
+                    return fold, contacts
+                fold, contacts = fold.with_points(points), score
+                self._record(fold, contacts)
+        while True:
+            for candidate in pivot_neighbors(fold):
+                score = self._score(candidate)
+                if score is not None and score > contacts:
+                    fold, contacts = candidate, score
+                    break
+            else:
+                return fold, contacts
 
     def _select(self) -> HP:
         if self.selection_type == self.SELECTION_TYPE_ROULETTE_WHEEL:
@@ -220,7 +298,38 @@ class GeneticAlgorithm:
                 next_population.append(self._evaluate(child))
         self.population = next_population
 
-    def run_algorithm(self) -> HP:
+    def checkpoint(self):
+        """世代末の状態。遺伝する座標と学習後の評価値を別々に残す。"""
+        return dict(history=self.history, improvements=self.improvements,
+                    inherited=[p.inherited.array.tolist() for p in self.population],
+                    rng=self.rng.getstate(), learning_rng=self.learning_rng.getstate())
+
+    def _restore(self, state):
+        def restore_rng(rng, values):
+            version, internal, gaussian = values
+            rng.setstate((version, tuple(internal), gaussian))
+
+        restore_rng(self.rng, state["rng"])
+        restore_rng(self.learning_rng, state["learning_rng"])
+        self.history = state["history"].copy()
+        self.improvements = state["improvements"].copy()
+        last, best = self.history[-1], self.improvements[-1]
+        self.generation = last["generation"] + 1
+        self.evaluations = last["evaluations"]
+        self.best_contacts = best["contacts"]
+        self.best = self.initial[0].with_points(best["points"])
+        self.population = [
+            Individual(fold.with_points(points), before, after)
+            for fold, points, before, after in zip(
+                self.initial, state["inherited"], last["before"], last["after"], strict=True)
+        ]
+        if (self.generation != len(self.history) or last["best_contacts"] != self.best_contacts
+                or self.best.get_contacts() != self.best_contacts
+                or any(p.inherited.get_contacts() != (p.after if self.mode == Mode.LAMARCK else p.before)
+                       for p in self.population)):
+            raise ValueError("Invalid checkpoint")
+
+    def run_algorithm(self, *, resume=None, save_checkpoint=None, checkpoint_seconds=300) -> HP:
         # 局所探索の有無によって交叉・突然変異の乱数列がずれないようにする。
         self.rng = Random(f"ga:{self.seed}")
         self.learning_rng = Random(f"learning:{self.seed}")
@@ -228,8 +337,12 @@ class GeneticAlgorithm:
         self.evaluations = 0
         self.improvements = []
         self.history = []
-        self.started = perf_counter()
         self.generation = 0
+        if resume is not None:
+            self._restore(resume)
+        elapsed = self.history[-1]["seconds"] if self.history else 0
+        next_save = elapsed + checkpoint_seconds
+        self.started = perf_counter() - elapsed
         while True:
             if self.generation == 0:
                 self.population = [self._evaluate(fold) for fold in self.initial]
@@ -249,6 +362,13 @@ class GeneticAlgorithm:
                 or self.history[-1]["seconds"] >= self.comparison_seconds
             ):
                 break
+            # 時間比較が終わるまで保存しない。保存処理と中断中の時間は計測から除く。
+            elapsed = self.history[-1]["seconds"]
+            if (save_checkpoint is not None and elapsed >= next_save
+                    and elapsed >= (self.comparison_seconds or 0)):
+                save_checkpoint(self.checkpoint())
+                next_save = elapsed + checkpoint_seconds
+                self.started = perf_counter() - elapsed
             self.generation += 1
         return self.best
 
