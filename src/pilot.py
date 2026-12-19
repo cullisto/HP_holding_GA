@@ -25,7 +25,7 @@ def run(output: Path, local_steps: int = 10):
                     settings = dict(mode=mode, seed=seed, local_steps=steps,
                                     max_generations=200, crossover_probability=0.8,
                                     mutation_probability=0.2)
-                    ga = GeneticAlgorithm(population, **settings)
+                    ga = GeneticAlgorithm(population, backend="reference", **settings)
                     ga.run_algorithm()
                     record = dict(dimension=dimension, sequence=sequence, size=len(population),
                                   **settings, history=ga.history, improvements=ga.improvements)
